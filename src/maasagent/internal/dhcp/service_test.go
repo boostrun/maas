@@ -97,6 +97,7 @@ type DHCPServiceTestSuite struct {
 	omapiPipe              net.Conn
 	configHTTPServer       *httptest.Server
 	configAPIResponse      []byte
+	configAPIStatus        int
 	testsuite.WorkflowTestSuite
 }
 
@@ -113,12 +114,14 @@ func (s *DHCPServiceTestSuite) SetupTest() {
 
 	s.configureViaOMAPICalls = [][]any{}
 	s.configureViaFileCalls = [][]any{}
+	s.configAPIStatus = http.StatusOK
 
 	s.configHTTPServer = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter,
 		req *http.Request) {
 		reqURL := fmt.Sprintf("/agents/%s/services/dhcp/config", s.T().Name())
 		assert.Equal(s.T(), reqURL, req.URL.String())
 		assert.Equal(s.T(), http.MethodGet, req.Method)
+		rw.WriteHeader(s.configAPIStatus)
 		rw.Write(s.configAPIResponse)
 	}))
 
@@ -544,6 +547,24 @@ func (s *DHCPServiceTestSuite) TestConfigureViaFile() {
 
 		assert.Equal(s.T(), []byte(v), data)
 	}
+}
+
+func (s *DHCPServiceTestSuite) TestConfigureViaFileAPIError() {
+	interfacesPath := s.svc.dataPathFactory("dhcpd-interfaces")
+	s.Require().NoError(os.WriteFile(interfacesPath, []byte("ens18"), 0o600))
+	s.svc.runningV4.Store(true)
+
+	s.configAPIStatus = http.StatusInternalServerError
+	s.configAPIResponse = []byte(`{"kind": "Error", "code": 500}`)
+
+	_, err := s.activityEnv.ExecuteActivity("configure-dhcp-via-file")
+
+	s.ErrorContains(err, ErrFailedToGetConfig.Error())
+	s.True(s.svc.runningV4.Load())
+
+	data, err := os.ReadFile(interfacesPath)
+	s.NoError(err)
+	s.Equal("ens18", string(data))
 }
 
 func TestHostMarshalJSON(t *testing.T) {
