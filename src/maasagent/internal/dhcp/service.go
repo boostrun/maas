@@ -54,6 +54,7 @@ var (
 	ErrV4NotActive               = errors.New("dhcpd4 is not active and cannot configure IPv4 hosts")
 	ErrV6NotActive               = errors.New("dhcpd6 is not active and cannot configure IPv6 hosts")
 	ErrFailedToPostNotifications = errors.New("error processing lease notifications")
+	ErrFailedToGetConfig         = errors.New("error fetching dhcp config")
 )
 
 var writeConfigFile func(path string, data []byte, mode os.FileMode) error
@@ -604,6 +605,12 @@ func (s *DHCPService) getConfig(ctx context.Context) (*dhcpConfig, error) {
 
 	//nolint:errcheck // should be safe to ignore an error from Close()
 	defer resp.Body.Close()
+
+	// An error body is valid JSON and would decode to an empty config,
+	// which stops a running dhcpd.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%w: %s", ErrFailedToGetConfig, resp.Status)
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
