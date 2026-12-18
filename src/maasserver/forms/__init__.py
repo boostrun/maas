@@ -1028,6 +1028,14 @@ class MachineForm(NodeForm):
         self.is_bound = True
         self.data["enable_hw_sync"] = enable_hw_sync
 
+    def set_secure_boot(self, secure_boot=False):
+        self.is_bound = True
+        self.data["secure_boot"] = secure_boot
+
+    def set_fde(self, fde=False):
+        self.is_bound = True
+        self.data["fde"] = fde
+
     def set_enable_kernel_crash_dump(self, enable_kernel_crash_dump=False):
         self.is_bound = True
         self.data["enable_kernel_crash_dump"] = enable_kernel_crash_dump
@@ -1081,6 +1089,8 @@ class MachineForm(NodeForm):
             "ephemeral_deploy",
             "enable_kernel_crash_dump",
             "enable_hw_sync",
+            "secure_boot",
+            "fde",
             "commission",
             "is_dpu",
         )

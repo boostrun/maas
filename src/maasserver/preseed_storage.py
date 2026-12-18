@@ -4,6 +4,7 @@
 """Preseed generation for curtin storage."""
 
 from operator import attrgetter
+import secrets
 
 from django.db.models import F, Q, Sum
 import yaml
@@ -744,7 +745,52 @@ class CurtinStorageGenerator:
         self.storage_config.append(stanza)
 
 
+def wrap_storage_config_with_dm_crypt(storage_yaml):
+    """Wrap the root filesystem in a LUKS2 dm_crypt layer.
+
+    v1 encrypts only the root volume: the UKI initrd unlocks exactly one
+    container (br-root). Non-root volumes are left untouched: a data
+    partition stays unencrypted, and a swap partition (custom layout) stays
+    unencrypted. The default flat layout has no swap partition -- swap is a
+    swap file on the encrypted root, so it is already covered. Encrypting a
+    swap partition (swap-on-LUKS) is a follow-up.
+    """
+    data = yaml.safe_load(storage_yaml)
+    operations = data["storage"]["config"]
+    mount_paths = {}
+    for op in operations:
+        if op["type"] != "mount" or "device" not in op:
+            continue
+        path = op.get("path")
+        # Prefer the root mount when a device is mounted at multiple paths,
+        # so a bind-mounted root still maps to its contract mapper name.
+        if op["device"] not in mount_paths or path == "/":
+            mount_paths[op["device"]] = path
+    wrapped = []
+    for op in operations:
+        if op["type"] != "format" or mount_paths.get(op["id"]) != "/":
+            wrapped.append(op)
+            continue
+        dm_crypt_id = f"{op['volume']}_dm_crypt"
+        wrapped.append(
+            {
+                "id": dm_crypt_id,
+                "type": "dm_crypt",
+                "volume": op["volume"],
+                "dm_name": "br-root",
+                "key": secrets.token_urlsafe(32),
+            }
+        )
+        op = {**op, "volume": dm_crypt_id}
+        wrapped.append(op)
+    data["storage"]["config"] = wrapped
+    return yaml.safe_dump(data)
+
+
 def compose_curtin_storage_config(node):
     """Compose the storage configuration for curtin."""
     generator = CurtinStorageGenerator(node)
-    return [generator.generate()]
+    storage_config = generator.generate()
+    if node.fde:
+        storage_config = wrap_storage_config_with_dm_crypt(storage_config)
+    return [storage_config]

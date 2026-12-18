@@ -1178,6 +1178,9 @@ class Node(CleanSave, TimestampedModel):
 
     ephemeral_deploy = BooleanField(default=False)
 
+    secure_boot = BooleanField(default=False)
+    fde = BooleanField(default=False)
+
     enable_kernel_crash_dump = BooleanField(default=False)
 
     license_key = CharField(max_length=30, null=True, blank=True)

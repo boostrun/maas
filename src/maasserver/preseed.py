@@ -357,6 +357,17 @@ def compose_curtin_multipath_config():
     return [yaml.safe_dump({"multipath": {"mode": "disabled"}})]
 
 
+def compose_curtin_br_config(node):
+    """Pass Boost Run deploy flags to the image's curtin hooks."""
+    if not node.secure_boot and not node.fde:
+        return []
+    return [
+        yaml.safe_dump(
+            {"br": {"secure_boot": node.secure_boot, "fde": node.fde}}
+        )
+    ]
+
+
 def get_curtin_yaml_config(request, node):
     """Return the curtin configration for the node."""
     osystem, series = get_base_osystem_series(node)
@@ -364,6 +375,7 @@ def get_curtin_yaml_config(request, node):
     cloud_config = compose_curtin_cloud_config(request, node)
     archive_config = compose_curtin_archive_config(request, node, osystem)
     reporter_config = compose_curtin_maas_reporter(request, node)
+    br_config = compose_curtin_br_config(node)
     swap_config = compose_curtin_swap_preseed(node)
     kernel_config = compose_curtin_kernel_preseed(node)
     verbose_config = compose_curtin_verbose_preseed()
@@ -389,6 +401,7 @@ def get_curtin_yaml_config(request, node):
         storage_config
         + archive_config
         + reporter_config
+        + br_config
         + network_config
         + swap_config
         + kernel_config

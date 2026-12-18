@@ -143,6 +143,8 @@ DISPLAYED_MACHINE_FIELDS = (
     "osystem",
     "distro_series",
     "ephemeral_deploy",
+    "secure_boot",
+    "fde",
     "error_description",
     "netboot",
     "power_type",
@@ -233,6 +235,8 @@ AllocationOptions = namedtuple(
         "register_vmhost",
         "ephemeral_deploy",
         "enable_hw_sync",
+        "secure_boot",
+        "fde",
     ),
 )
 
@@ -308,6 +312,13 @@ def get_allocation_options(request) -> AllocationOptions:
         request.POST, "enable_hw_sync", default=False, validator=StringBool
     )
 
+    secure_boot = get_optional_param(
+        request.POST, "secure_boot", default=False, validator=StringBool
+    )
+    fde = get_optional_param(
+        request.POST, "fde", default=False, validator=StringBool
+    )
+
     agent_name = request.data.get("agent_name", "")
     return AllocationOptions(
         agent_name,
@@ -321,6 +332,8 @@ def get_allocation_options(request) -> AllocationOptions:
         register_vmhost,
         ephemeral_deploy,
         enable_hw_sync,
+        secure_boot,
+        fde,
     )
 
 
@@ -787,6 +800,12 @@ class MachineHandler(NodeHandler, WorkloadAnnotationsMixin, PowerMixin):
         will be deployed with a small agent periodically pushing hardware data to detect
         any change in devices.
 
+        @param (boolean) "secure_boot" [required=false] If true, the machine
+        will be deployed with secure boot enabled. (Default: false)
+
+        @param (boolean) "fde" [required=false] If true, the machine will be
+        deployed with full disk encryption enabled. (Default: false)
+
         @success (http-status-code) "200" 200
         @success (json) "success-json" A JSON object containing information
         about the deployed machine.
@@ -885,6 +904,8 @@ class MachineHandler(NodeHandler, WorkloadAnnotationsMixin, PowerMixin):
         form.set_install_rackd(install_rackd=options.install_rackd)
         form.set_ephemeral_deploy(ephemeral_deploy=ephemeral_deploy)
         form.set_enable_hw_sync(enable_hw_sync=options.enable_hw_sync)
+        form.set_secure_boot(secure_boot=options.secure_boot)
+        form.set_fde(fde=options.fde)
         if form.is_valid():
             form.save()
         else:

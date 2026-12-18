@@ -382,6 +382,15 @@ class TestMachineAPI(APITestCase.ForUser):
         parsed_result = json_load_bytes(response.content)
         assert parsed_result["ephemeral_deploy"] is True
 
+    def test_GET_returns_secure_boot_and_fde(self):
+        machine = factory.make_Node(secure_boot=True, fde=True)
+        response = self.client.get(self.get_machine_uri(machine))
+
+        assert response.status_code == http.client.OK
+        parsed_result = json_load_bytes(response.content)
+        assert parsed_result["secure_boot"] is True
+        assert parsed_result["fde"] is True
+
     def test_GET_returns_error_description(self):
         machine = factory.make_Node(
             status=NODE_STATUS.BROKEN,
@@ -802,6 +811,129 @@ class TestMachineAPI(APITestCase.ForUser):
         self.assertEqual(http.client.OK, response.status_code)
         machine = reload_object(machine)
         self.assertTrue(machine.ephemeral_deploy)
+
+    def test_POST_deploy_sets_secure_boot_and_fde(self):
+        self.patch(node_module.Node, "_start")
+        self.patch(machines_module, "get_curtin_merged_config")
+        osystem = Config.objects.get_config("default_osystem")
+        distro_series = Config.objects.get_config("default_distro_series")
+        make_usable_osystem(
+            self, osystem_name=osystem, releases=[distro_series]
+        )
+        machine = factory.make_Node(
+            owner=self.user,
+            interface=True,
+            status=NODE_STATUS.ALLOCATED,
+            power_type="manual",
+            distro_series=distro_series,
+            osystem=osystem,
+            architecture=make_usable_architecture(self),
+        )
+        response = self.client.post(
+            self.get_machine_uri(machine),
+            {"op": "deploy", "secure_boot": True, "fde": True},
+        )
+        assert response.status_code == http.client.OK
+        machine.refresh_from_db()
+        assert machine.secure_boot is True
+        assert machine.fde is True
+
+    def test_POST_deploy_defaults_secure_boot_and_fde_false(self):
+        self.patch(node_module.Node, "_start")
+        self.patch(machines_module, "get_curtin_merged_config")
+        osystem = Config.objects.get_config("default_osystem")
+        distro_series = Config.objects.get_config("default_distro_series")
+        make_usable_osystem(
+            self, osystem_name=osystem, releases=[distro_series]
+        )
+        machine = factory.make_Node(
+            owner=self.user,
+            interface=True,
+            status=NODE_STATUS.ALLOCATED,
+            power_type="manual",
+            distro_series=distro_series,
+            osystem=osystem,
+            architecture=make_usable_architecture(self),
+        )
+        response = self.client.post(
+            self.get_machine_uri(machine), {"op": "deploy"}
+        )
+        assert response.status_code == http.client.OK
+        machine.refresh_from_db()
+        assert machine.secure_boot is False
+        assert machine.fde is False
+
+    def test_POST_deploy_rejects_invalid_secure_boot(self):
+        self.patch(node_module.Node, "_start")
+        self.patch(machines_module, "get_curtin_merged_config")
+        osystem = Config.objects.get_config("default_osystem")
+        distro_series = Config.objects.get_config("default_distro_series")
+        make_usable_osystem(
+            self, osystem_name=osystem, releases=[distro_series]
+        )
+        machine = factory.make_Node(
+            owner=self.user,
+            interface=True,
+            status=NODE_STATUS.ALLOCATED,
+            power_type="manual",
+            distro_series=distro_series,
+            osystem=osystem,
+            architecture=make_usable_architecture(self),
+        )
+        response = self.client.post(
+            self.get_machine_uri(machine),
+            {"op": "deploy", "secure_boot": "notabool"},
+        )
+        assert response.status_code == http.client.BAD_REQUEST
+
+    def test_POST_deploy_rejects_invalid_fde(self):
+        self.patch(node_module.Node, "_start")
+        self.patch(machines_module, "get_curtin_merged_config")
+        osystem = Config.objects.get_config("default_osystem")
+        distro_series = Config.objects.get_config("default_distro_series")
+        make_usable_osystem(
+            self, osystem_name=osystem, releases=[distro_series]
+        )
+        machine = factory.make_Node(
+            owner=self.user,
+            interface=True,
+            status=NODE_STATUS.ALLOCATED,
+            power_type="manual",
+            distro_series=distro_series,
+            osystem=osystem,
+            architecture=make_usable_architecture(self),
+        )
+        response = self.client.post(
+            self.get_machine_uri(machine),
+            {"op": "deploy", "fde": "notabool"},
+        )
+        assert response.status_code == http.client.BAD_REQUEST
+
+    def test_POST_deploy_sets_fde_without_secure_boot(self):
+        self.patch(node_module.Node, "_start")
+        self.patch(machines_module, "get_curtin_merged_config")
+        osystem = Config.objects.get_config("default_osystem")
+        distro_series = Config.objects.get_config("default_distro_series")
+        make_usable_osystem(
+            self, osystem_name=osystem, releases=[distro_series]
+        )
+        machine = factory.make_Node(
+            owner=self.user,
+            interface=True,
+            status=NODE_STATUS.ALLOCATED,
+            power_type="manual",
+            distro_series=distro_series,
+            osystem=osystem,
+            architecture=make_usable_architecture(self),
+        )
+        response = self.client.post(
+            self.get_machine_uri(machine),
+            {"op": "deploy", "fde": True, "secure_boot": False},
+        )
+        assert response.status_code == http.client.OK
+        machine.refresh_from_db()
+        assert machine.fde is True
+        assert machine.secure_boot is False
 
     def test_POST_deploy_fails_when_preseed_not_rendered(self):
         mock_get_curtin_merged_config = self.patch(

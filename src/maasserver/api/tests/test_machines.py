@@ -3639,6 +3639,8 @@ class TestGetAllocationOptions(MAASTestCase):
             register_vmhost=False,
             ephemeral_deploy=False,
             enable_hw_sync=False,
+            secure_boot=False,
+            fde=False,
         )
         self.assertEqual(expected_options, options)
 
@@ -3659,6 +3661,8 @@ class TestGetAllocationOptions(MAASTestCase):
             register_vmhost=False,
             ephemeral_deploy=False,
             enable_hw_sync=False,
+            secure_boot=False,
+            fde=False,
         )
         self.assertEqual(expected_options, options)
 
@@ -3682,6 +3686,8 @@ class TestGetAllocationOptions(MAASTestCase):
                 register_vmhost=True,
                 ephemeral_deploy=False,
                 enable_hw_sync=False,
+                secure_boot=False,
+                fde=False,
             ),
         )
 
@@ -3700,6 +3706,8 @@ class TestGetAllocationOptions(MAASTestCase):
                 comment="don't panic",
                 ephemeral_deploy="true",
                 enable_hw_sync="true",
+                secure_boot="true",
+                fde="true",
             ),
         )
         options = get_allocation_options(request)
@@ -3715,5 +3723,7 @@ class TestGetAllocationOptions(MAASTestCase):
             register_vmhost=True,
             ephemeral_deploy=True,
             enable_hw_sync=True,
+            secure_boot=True,
+            fde=True,
         )
         self.assertEqual(expected_options, options)

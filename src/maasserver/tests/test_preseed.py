@@ -48,6 +48,7 @@ from maasserver.models import dnspublication as dnspublications_module
 from maasserver.models.bootresource import LINUX_OSYSTEMS
 from maasserver.preseed import (
     compose_curtin_archive_config,
+    compose_curtin_br_config,
     compose_curtin_cloud_config,
     compose_curtin_kernel_crash_dump_config,
     compose_curtin_kernel_preseed,
@@ -1213,6 +1214,40 @@ class TestComposeCurtinMultipath(MAASServerTestCase):
         self.assertEqual(
             {"multipath": {"mode": "disabled"}},
             yaml.safe_load(compose_curtin_multipath_config()[0]),
+        )
+
+
+class TestComposeCurtinBRConfig(MAASServerTestCase):
+    def test_emits_flags(self):
+        node = factory.make_Node(secure_boot=True, fde=True)
+        result = compose_curtin_br_config(node)
+        assert yaml.safe_load(result[0]) == {
+            "br": {"secure_boot": True, "fde": True}
+        }
+
+    def test_defaults_false(self):
+        node = factory.make_Node()
+        result = compose_curtin_br_config(node)
+        assert result == []
+
+
+class TestGetCurtinYamlConfigIncludesBRConfig(MAASServerTestCase):
+    def test_br_config_is_included_when_fde(self):
+        node = factory.make_Node(fde=True)
+        for name in (
+            "get_curtin_config",
+            "compose_curtin_archive_config",
+            "compose_curtin_cloud_config",
+            "compose_curtin_maas_reporter",
+            "compose_curtin_swap_preseed",
+            "compose_curtin_kernel_preseed",
+            "compose_curtin_network_config",
+            "compose_curtin_storage_preseed",
+        ):
+            self.patch(preseed_module, name).return_value = []
+        docs = preseed_module.get_curtin_yaml_config(sentinel.request, node)
+        self.assertIn(
+            yaml.safe_dump({"br": {"secure_boot": False, "fde": True}}), docs
         )
 
 

@@ -22,7 +22,10 @@ from maasserver.models.partitiontable import (
     PARTITION_TABLE_EXTRA_SPACE,
     PREP_PARTITION_SIZE,
 )
-from maasserver.preseed_storage import compose_curtin_storage_config
+from maasserver.preseed_storage import (
+    compose_curtin_storage_config,
+    wrap_storage_config_with_dm_crypt,
+)
 from maasserver.storage_layouts import VMFS6StorageLayout
 from maasserver.testing.factory import factory
 from maasserver.testing.testcase import MAASServerTestCase
@@ -359,6 +362,80 @@ class TestSimpleGPTLayout(MAASServerTestCase, AssertStorageConfigMixin):
         node._create_acquired_filesystems()
         config = compose_curtin_storage_config(node)
         self.assertStorageConfig(self.STORAGE_CONFIG, config)
+
+    def test_fde_wraps_root_only(self):
+        node = factory.make_Node(
+            status=NODE_STATUS.ALLOCATED,
+            bios_boot_method="uefi",
+            with_boot_disk=False,
+        )
+        boot_disk = factory.make_PhysicalBlockDevice(
+            node=node,
+            size=8 * 1024**3,
+            name="sda",
+            model="QEMU HARDDISK",
+            serial="QM00001",
+        )
+        partition_table = factory.make_PartitionTable(
+            table_type=PARTITION_TABLE_TYPE.GPT, block_device=boot_disk
+        )
+        efi_partition = factory.make_Partition(
+            partition_table=partition_table, size=512 * 1024**2, bootable=True
+        )
+        boot_partition = factory.make_Partition(
+            partition_table=partition_table, size=1 * 1024**3, bootable=True
+        )
+        swap_partition = factory.make_Partition(
+            partition_table=partition_table, size=1 * 1024**3, bootable=False
+        )
+        root_partition = factory.make_Partition(
+            partition_table=partition_table,
+            size=(5.5 * 1024**3) - PARTITION_TABLE_EXTRA_SPACE,
+            bootable=False,
+        )
+        factory.make_Filesystem(
+            partition=efi_partition,
+            fstype=FILESYSTEM_TYPE.FAT32,
+            label="efi",
+            mount_point="/boot/efi",
+            mount_options=None,
+        )
+        factory.make_Filesystem(
+            partition=boot_partition,
+            fstype=FILESYSTEM_TYPE.EXT4,
+            label="boot",
+            mount_point="/boot",
+            mount_options=None,
+        )
+        factory.make_Filesystem(
+            partition=swap_partition,
+            fstype=FILESYSTEM_TYPE.SWAP,
+            label="swap",
+            mount_point="/bogus",
+            mount_options=None,
+        )
+        factory.make_Filesystem(
+            partition=root_partition,
+            fstype=FILESYSTEM_TYPE.XFS,
+            label="root",
+            mount_point="/",
+            mount_options=None,
+        )
+        node._create_acquired_filesystems()
+        node.fde = True
+        config = compose_curtin_storage_config(node)
+        ops = yaml.safe_load(config[0])["storage"]["config"]
+        dm_crypt = [op for op in ops if op["type"] == "dm_crypt"]
+        assert {op["dm_name"] for op in dm_crypt} == {"br-root"}
+        swap_format = next(
+            op
+            for op in ops
+            if op["type"] == "format" and op.get("fstype") == "swap"
+        )
+        assert swap_format["volume"] == "sda-part3"
+        from curtin.storage_config import validate_config
+
+        validate_config(yaml.safe_load(config[0])["storage"])
 
 
 class TestSimpleMBRLayout(MAASServerTestCase, AssertStorageConfigMixin):
@@ -2428,3 +2505,254 @@ class TestVMFS(MAASServerTestCase, AssertStorageConfigMixin):
         node._create_acquired_filesystems()
         config = compose_curtin_storage_config(node)
         self.assertStorageConfig(self.STORAGE_CONFIG, config, True)
+
+
+class TestFDEStorageWrapping(MAASServerTestCase):
+    STORAGE_YAML = dedent(
+        """\
+        partitioning_commands:
+          builtin: [curtin, block-meta, custom]
+        storage:
+          version: 1
+          config:
+            - id: sda-part1_format
+              type: format
+              fstype: fat32
+              volume: sda-part1
+            - id: sda-part2_format
+              type: format
+              fstype: ext4
+              volume: sda-part2
+            - id: sda-part3_format
+              type: format
+              fstype: xfs
+              volume: sda-part3
+            - id: sda-part4_format
+              type: format
+              fstype: swap
+              volume: sda-part4
+            - id: sda-part5_format
+              type: format
+              fstype: ext4
+              volume: sda-part5
+            - id: sda-part1_mount
+              type: mount
+              path: /boot/efi
+              device: sda-part1_format
+            - id: sda-part2_mount
+              type: mount
+              path: /boot
+              device: sda-part2_format
+            - id: sda-part3_mount
+              type: mount
+              path: /
+              device: sda-part3_format
+            - id: sda-part4_mount
+              type: mount
+              device: sda-part4_format
+            - id: sda-part5_mount
+              type: mount
+              path: /data
+              device: sda-part5_format
+        """
+    )
+
+    def _ops(self, storage_yaml):
+        return yaml.safe_load(storage_yaml)["storage"]["config"]
+
+    def test_wraps_only_root(self):
+        ops = self._ops(wrap_storage_config_with_dm_crypt(self.STORAGE_YAML))
+        dm_crypt = [op for op in ops if op["type"] == "dm_crypt"]
+        assert [op["volume"] for op in dm_crypt] == ["sda-part3"]
+        by_id = {op["id"]: op for op in ops}
+        assert by_id["sda-part1_format"]["volume"] == "sda-part1"
+        assert by_id["sda-part2_format"]["volume"] == "sda-part2"
+        assert by_id["sda-part4_format"]["volume"] == "sda-part4"
+        assert by_id["sda-part5_format"]["volume"] == "sda-part5"
+
+    def test_wraps_root_with_contract_mapper_name(self):
+        ops = self._ops(wrap_storage_config_with_dm_crypt(self.STORAGE_YAML))
+        dm_crypt = [op for op in ops if op["type"] == "dm_crypt"]
+        assert len(dm_crypt) == 1
+        assert dm_crypt[0]["dm_name"] == "br-root"
+        assert dm_crypt[0]["key"]
+        assert "options" not in dm_crypt[0]
+
+    def test_wrapped_config_validates_against_curtin_schema(self):
+        from curtin.storage_config import validate_config
+
+        wrapped = wrap_storage_config_with_dm_crypt(self.STORAGE_YAML)
+        validate_config(yaml.safe_load(wrapped)["storage"])
+
+    def test_rewires_format_to_dm_crypt(self):
+        ops = self._ops(wrap_storage_config_with_dm_crypt(self.STORAGE_YAML))
+        root_format = next(op for op in ops if op["id"] == "sda-part3_format")
+        assert root_format["volume"] == "sda-part3_dm_crypt"
+        # dm_crypt appears before the format that references it
+        ids = [op["id"] for op in ops]
+        assert ids.index("sda-part3_dm_crypt") < ids.index("sda-part3_format")
+
+    def test_bind_mounted_root_maps_to_br_root(self):
+        storage_yaml = dedent(
+            """\
+            partitioning_commands:
+              builtin: [curtin, block-meta, custom]
+            storage:
+              version: 1
+              config:
+                - id: sda-part1_format
+                  type: format
+                  fstype: xfs
+                  volume: sda-part1
+                - id: sda-part1_root_mount
+                  type: mount
+                  path: /
+                  device: sda-part1_format
+                - id: sda-part1_home_mount
+                  type: mount
+                  path: /home
+                  device: sda-part1_format
+            """
+        )
+        ops = self._ops(wrap_storage_config_with_dm_crypt(storage_yaml))
+        dm_crypt = [op for op in ops if op["type"] == "dm_crypt"]
+        assert len(dm_crypt) == 1
+        assert dm_crypt[0]["dm_name"] == "br-root"
+
+    def test_lvm_root_is_wrapped_with_br_root(self):
+        from curtin.storage_config import validate_config
+
+        node = factory.make_Node(
+            status=NODE_STATUS.ALLOCATED,
+            bios_boot_method="uefi",
+            with_boot_disk=False,
+        )
+        disk = factory.make_PhysicalBlockDevice(
+            node=node,
+            size=8 * 1024**3,
+            name="sdb",
+            model="QEMU HARDDISK",
+            serial="QM00002",
+        )
+        partition_table = factory.make_PartitionTable(
+            table_type=PARTITION_TABLE_TYPE.GPT, block_device=disk
+        )
+        partition = factory.make_Partition(
+            partition_table=partition_table,
+            uuid="ea7f96d0-b508-40d9-8495-b2163df35c9b",
+            size=6 * 1024**3,
+        )
+        vg = VolumeGroup.objects.create_volume_group(
+            name="vgroot",
+            uuid="1793be1b-890a-44cb-9322-057b0d53b53c",
+            block_devices=[],
+            partitions=[partition],
+        )
+        lv = vg.create_logical_volume(
+            name="lvroot",
+            uuid="98fac182-45a4-4afc-ba57-a1ace0396679",
+            size=2 * 1024**3,
+        )
+        factory.make_Filesystem(
+            block_device=lv,
+            fstype=FILESYSTEM_TYPE.EXT4,
+            label="root",
+            uuid="90a69b22-e281-4c5b-8df9-b09514f27ba1",
+            mount_point="/",
+        )
+        node.fde = True
+        node._create_acquired_filesystems()
+        config = compose_curtin_storage_config(node)
+        ops = self._ops(config[0])
+        dm_crypt = next(op for op in ops if op["type"] == "dm_crypt")
+        assert dm_crypt["volume"] == "vgroot-lvroot"
+        assert dm_crypt["dm_name"] == "br-root"
+        ids = [op["id"] for op in ops]
+        assert ids.index("vgroot-lvroot_dm_crypt") < ids.index(
+            "vgroot-lvroot_format"
+        )
+        validate_config(yaml.safe_load(config[0])["storage"])
+
+    def test_raid1_root_is_wrapped_with_br_root(self):
+        from curtin.storage_config import validate_config
+
+        node = factory.make_Node(
+            status=NODE_STATUS.ALLOCATED,
+            architecture="amd64/generic",
+            bios_boot_method="uefi",
+            with_boot_disk=False,
+        )
+        size = 5 * 1024**4
+        partitions = []
+        for index, letter in enumerate("abc", start=1):
+            disk = factory.make_PhysicalBlockDevice(
+                node=node,
+                model="vendor",
+                serial="serial-" + letter,
+                size=size,
+                name="sd" + letter,
+            )
+            part_table = factory.make_PartitionTable(
+                table_type=PARTITION_TABLE_TYPE.GPT, block_device=disk
+            )
+            digit = str(index)
+            partition_uuid = (
+                f"{digit * 8}-{digit * 4}-{digit * 4}-{digit * 4}-"
+                f"{digit * 12}"
+            )
+            partitions.append(
+                factory.make_Partition(
+                    partition_table=part_table,
+                    uuid=partition_uuid,
+                    size=size - PARTITION_TABLE_EXTRA_SPACE,
+                    bootable=True,
+                )
+            )
+        raid = RAID.objects.create_raid(
+            level=FILESYSTEM_GROUP_TYPE.RAID_1,
+            name="md0",
+            uuid="44444444-4444-4444-4444-444444444444",
+            partitions=partitions,
+        )
+        factory.make_Filesystem(
+            block_device=raid.virtual_device,
+            fstype=FILESYSTEM_TYPE.EXT4,
+            label="root",
+            uuid="55555555-5555-5555-5555-555555555555",
+            mount_point="/",
+            mount_options=None,
+        )
+        node.fde = True
+        node._create_acquired_filesystems()
+        config = compose_curtin_storage_config(node)
+        ops = self._ops(config[0])
+        dm_crypt = next(op for op in ops if op["type"] == "dm_crypt")
+        assert dm_crypt["volume"] == "md0"
+        assert dm_crypt["dm_name"] == "br-root"
+        ids = [op["id"] for op in ops]
+        assert ids.index("md0_dm_crypt") < ids.index("md0_format")
+        validate_config(yaml.safe_load(config[0])["storage"])
+
+    def test_swap_is_not_wrapped(self):
+        storage_yaml = dedent(
+            """\
+            partitioning_commands:
+              builtin: [curtin, block-meta, custom]
+            storage:
+              version: 1
+              config:
+                - id: sda-part1_format
+                  type: format
+                  fstype: swap
+                  volume: sda-part1
+                - id: sda-part1_mount
+                  type: mount
+                  device: sda-part1_format
+            """
+        )
+        ops = self._ops(wrap_storage_config_with_dm_crypt(storage_yaml))
+        assert not [op for op in ops if op["type"] == "dm_crypt"]
+        swap_format = next(
+            op for op in ops if op["id"] == "sda-part1_format"
+        )
+        assert swap_format["volume"] == "sda-part1"
